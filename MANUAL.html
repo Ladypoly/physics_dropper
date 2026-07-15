@@ -1,0 +1,120 @@
+<h1>Physics Dropper — User Manual</h1>
+
+<p>Drop selected objects into <strong>rigid body</strong> or <strong>cloth</strong> physics in one click, tweak, then bake to keyframes.</p>
+
+<p><strong>Where it lives:</strong> 3D Viewport → press <strong>N</strong> → <strong>PhyDrop</strong> tab.</p>
+
+<hr>
+
+<h2>Core Workflow (start here)</h2>
+
+<ol>
+  <li><strong>Select</strong> one or more mesh objects.</li>
+  <li>Pick a mode: <strong>Rigidbody</strong> or <strong>Cloth</strong> (top toggle).</li>
+  <li>Press <strong>Drop</strong> (or <strong>V</strong>). Simulation starts playing.</li>
+  <li>Watch it settle. Scrub or <strong>Pause/Play</strong> as needed.</li>
+  <li>Press <strong>Apply</strong> (or <strong>Shift+V</strong>) to freeze the result, or <strong>Reset</strong> to bail out.</li>
+</ol>
+
+<blockquote>The Drop button is greyed out until a mesh is selected.</blockquote>
+
+<hr>
+
+<h2>Buttons</h2>
+
+<ul>
+  <li><strong>Rigidbody / Cloth</strong> — choose simulation type (before dropping).</li>
+  <li><strong>Drop</strong> — apply physics to selection and start the sim.</li>
+  <li><strong>Apply</strong> — finalize the sim at the current frame, keep the result.</li>
+  <li><strong>Reset</strong> — remove all physics, revert the scene.</li>
+  <li><strong>Bake to Keyframes</strong> — convert sim (up to current frame) to keyframes. <em>Rigidbody only.</em></li>
+  <li><strong>Exit Drop Mode</strong> — leave editing but keep the sim running.</li>
+  <li><strong>Pause/Play Simulation</strong> — toggle playback.</li>
+</ul>
+
+<hr>
+
+<h2>Hotkeys</h2>
+
+<ul>
+  <li><strong>V</strong> — Drop</li>
+  <li><strong>Shift+V</strong> — Apply</li>
+  <li><strong>F</strong> — Force Mode (while sim running)</li>
+</ul>
+
+<p><em>All customizable in Preferences → Add-ons → Physics Dropper.</em></p>
+
+<hr>
+
+<h2>Rigidbody Mode</h2>
+
+<p>Two sub-panels (collapsed by default) — edit <em>before</em> dropping.</p>
+
+<h3>Active Settings <span>(objects that move / fall)</span></h3>
+<ul>
+  <li><strong>Shape</strong> — collision shape: Convex Hull, Mesh, Box, Sphere, Capsule, Cylinder, Cone, Compound.</li>
+  <li><strong>Mass</strong>, <strong>Friction</strong>, <strong>Bounciness</strong>, <strong>Margin</strong>.</li>
+  <li><strong>Damping Translation / Rotation</strong>.</li>
+  <li><strong>Use Proxy for Highpoly</strong> — auto voxel/decimate proxy for heavy meshes (Voxel Size / Decimate Rate).</li>
+</ul>
+
+<h3>Passive Settings <span>(static colliders — floors, walls)</span></h3>
+<ul>
+  <li>Shape, Friction, Bounciness, Margin, proxy option.</li>
+</ul>
+
+<h3>World Settings <span>(global sim)</span></h3>
+<ul>
+  <li>Start / End Frame, Substeps Per Frame, Solver Iterations, Split Impulse.</li>
+</ul>
+
+<blockquote>Objects pass through each other → raise Solver Iterations / Substeps. Jitter → enable Split Impulse.</blockquote>
+
+<hr>
+
+<h2>Cloth Mode</h2>
+
+<p>Pick a <strong>Preset</strong> first — <em>Cotton, Denim, Leather, Rubber, Silk</em> — then refine in the sub-panels:</p>
+
+<ul>
+  <li><strong>Stiffness</strong> — Tension, Compression, Shear, Bending.</li>
+  <li><strong>Damping</strong> — same four channels.</li>
+  <li><strong>Internal Spring</strong> (toggle in header) — soft-body volume.</li>
+  <li><strong>Pressure</strong> (toggle) — inflatables (balloons, cushions).</li>
+  <li><strong>Self Collision</strong> (toggle) — Friction, Distance, Impulse Clamping.</li>
+  <li><strong>Advanced Cloth Settings</strong> — Quality Steps, Collision Quality/Distance/Clamping, Mass, Air Viscosity.</li>
+  <li><strong>World Collision Settings</strong> — Simulation Length, Damping, Outer/Inner Thickness, Friction, Collider Fatten, proxy option.</li>
+</ul>
+
+<hr>
+
+<h2>Force Fields <span>(during simulation)</span></h2>
+
+<ul>
+  <li><strong>Add Simple Force</strong> — static force field button.</li>
+  <li><strong>Force Mode (F)</strong> — interactive:
+    <ul>
+      <li>Move mouse to position the force in 3D.</li>
+      <li>Mouse wheel to scale distance.</li>
+      <li>Hold <strong>Ctrl</strong> to snap to the surface under the cursor.</li>
+    </ul>
+  </li>
+  <li>Sliders: <strong>Strength</strong> (−1000…1000), <strong>Flow</strong> (converts to air flow, good for cloth), <strong>Distance</strong>.</li>
+</ul>
+
+<hr>
+
+<h2>Earthquake <span>(during simulation)</span></h2>
+
+<p>Shakes all active physics objects.</p>
+<ul>
+  <li><strong>Earthquake</strong> slider — intensity 0–100%.</li>
+  <li><strong>X / Y / Z</strong> toggles — which axes shake.</li>
+</ul>
+<p><em>Non-destructive: driven by F-curve noise modifiers, editable in the Graph Editor.</em></p>
+
+<hr>
+
+<h2>Baking</h2>
+
+<p><em>Rigidbody only.</em> Play to the frame you want, pause, then press <strong>Bake to Keyframes</strong>. The sim becomes plain keyframes (faster playback/render, editable). Only bakes up to the current frame; preserves earthquake and force effects.</p>
