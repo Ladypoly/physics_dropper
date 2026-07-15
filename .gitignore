@@ -2,5 +2,6 @@
 __pycache__/
 .claude/
 *.pyc
+*.zip
 *claude-session-raw.json
 *claude-session.log
