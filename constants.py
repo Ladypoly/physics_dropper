@@ -67,6 +67,15 @@ CLEANUP_TIMER_INTERVAL = 0.1
 COLLIDER_OBJECT_NAME = "COLLIDER"
 PHYSICS_PROXY_SUFFIX = "_PhysProxy"
 
+# Where collision geometry comes from
+COLLIDER_SOURCES = [
+    ('AUTO', 'Auto', 'Merge every unselected, visible mesh in the scene into one collider'),
+    ('LIST', 'List', 'Merge only the objects and collections in the collider list. '
+                     'Hidden objects are included and stay hidden'),
+    ('NONE', 'None', 'Generate no collider. Simulate against the passive rigid bodies and '
+                     'collision objects already set up in the scene')
+]
+
 # Collision shapes
 COLLISION_SHAPES = [
     ('CONVEX_HULL', 'Convex Hull', 'Collision shape is the convex hull of the mesh'),

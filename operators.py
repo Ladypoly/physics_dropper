@@ -113,6 +113,25 @@ class PD_OT_Drop(bpy.types.Operator):
                     logger.warning("Error clearing physics cache", e)
                     # Continue anyway
 
+                # Warn when no collider will be generated and the scene has nothing to collide with
+                collider_warning = None
+                collider_source = getattr(scene, 'p_collider_source', 'AUTO')
+                rigid_mode = safe_context_access("scene.is_rigid", True)
+
+                # Objects being dropped cannot also serve as their own colliders
+                if collider_source == 'LIST' and not utils.resolve_collider_objects(
+                        scene, exclude=list(context.selected_objects)):
+                    collider_warning = ("Collider list is empty - no collision object was created. "
+                                        "Add objects to the list or switch Colliders to Auto")
+                elif collider_source == 'NONE':
+                    if rigid_mode:
+                        if utils.count_passive_rigidbodies() == 0:
+                            collider_warning = ("Colliders set to None and no passive rigid bodies "
+                                                "were found - objects will fall indefinitely")
+                    elif utils.count_collision_objects() == 0:
+                        collider_warning = ("Colliders set to None and no collision objects "
+                                            "were found - cloth will fall through")
+
                 # Start appropriate physics simulation
                 is_rigid = safe_context_access("scene.is_rigid", True)
                 if is_rigid:
@@ -135,7 +154,10 @@ class PD_OT_Drop(bpy.types.Operator):
 
                 # Mark operation as successful
                 op.success = True
-                self.report({'INFO'}, "Physics simulation started successfully")
+                if collider_warning:
+                    self.report({'WARNING'}, collider_warning)
+                else:
+                    self.report({'INFO'}, "Physics simulation started successfully")
                 return {"FINISHED"}
 
         except Exception as e:
@@ -283,6 +305,208 @@ class PD_OT_ExitPhysicsMode(bpy.types.Operator):
         except Exception as e:
             logger.error("Unexpected error in exit physics mode operation", e)
             self.report({'ERROR'}, f"Exit physics mode failed: {str(e)}")
+            return {"CANCELLED"}
+
+
+###############################################################################
+# Collider List Operators
+###############################################################################
+
+class PD_OT_ColliderAddSelected(bpy.types.Operator):
+    """Add the selected objects to the collider list"""
+    bl_idname = "pd.collider_add_selected"
+    bl_label = "Add Selected"
+    bl_description = "Add the selected objects to the collider list"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return len(context.selected_objects) > 0
+
+    def execute(self, context):
+        try:
+            scene = safe_context_access("scene")
+            if not scene:
+                self.report({'ERROR'}, constants.ERROR_MESSAGES['INVALID_CONTEXT'])
+                return {"CANCELLED"}
+
+            existing = {entry.obj.name for entry in scene.pd_colliders if entry.obj}
+
+            added = 0
+            skipped = 0
+            for obj in context.selected_objects:
+                if not utils.is_object_valid(obj):
+                    continue
+
+                if obj.type != "MESH" and not utils.is_collection_instance(obj):
+                    skipped += 1
+                    continue
+
+                if obj.name in existing:
+                    continue
+
+                entry = scene.pd_colliders.add()
+                entry.obj = obj
+                existing.add(obj.name)
+                added += 1
+
+            if added:
+                scene.pd_colliders_index = len(scene.pd_colliders) - 1
+
+            if not added and not skipped:
+                self.report({'INFO'}, "Already in the collider list")
+            elif skipped:
+                self.report({'INFO'}, f"Added {added}, skipped {skipped} non-mesh object(s)")
+            else:
+                self.report({'INFO'}, f"Added {added} collider(s)")
+
+            return {"FINISHED"}
+
+        except Exception as e:
+            logger.error("Failed to add selected objects to collider list", e)
+            self.report({'ERROR'}, f"Could not add colliders: {str(e)}")
+            return {"CANCELLED"}
+
+
+class PD_OT_ColliderAddCollection(bpy.types.Operator):
+    """Add the active collection to the collider list"""
+    bl_idname = "pd.collider_add_collection"
+    bl_label = "Add Collection"
+    bl_description = ("Add the active collection to the collider list. Its contents are "
+                      "resolved on Drop, so objects added to it later are picked up too")
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.collection is not None
+
+    def execute(self, context):
+        try:
+            scene = safe_context_access("scene")
+            if not scene:
+                self.report({'ERROR'}, constants.ERROR_MESSAGES['INVALID_CONTEXT'])
+                return {"CANCELLED"}
+
+            collection = context.collection
+            if not collection:
+                self.report({'WARNING'}, "No active collection")
+                return {"CANCELLED"}
+
+            for entry in scene.pd_colliders:
+                if entry.coll and entry.coll.name == collection.name:
+                    self.report({'INFO'}, f"'{collection.name}' is already in the list")
+                    return {"FINISHED"}
+
+            entry = scene.pd_colliders.add()
+            entry.coll = collection
+            scene.pd_colliders_index = len(scene.pd_colliders) - 1
+
+            mesh_count = sum(1 for obj in collection.all_objects if obj.type == "MESH")
+            self.report({'INFO'}, f"Added '{collection.name}' ({mesh_count} mesh objects)")
+            return {"FINISHED"}
+
+        except Exception as e:
+            logger.error("Failed to add collection to collider list", e)
+            self.report({'ERROR'}, f"Could not add collection: {str(e)}")
+            return {"CANCELLED"}
+
+
+class PD_OT_ColliderRemove(bpy.types.Operator):
+    """Remove the highlighted entry from the collider list"""
+    bl_idname = "pd.collider_remove"
+    bl_label = "Remove Collider"
+    bl_description = "Remove the highlighted entry from the collider list"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene and len(context.scene.pd_colliders) > 0
+
+    def execute(self, context):
+        try:
+            scene = context.scene
+            index = scene.pd_colliders_index
+
+            if index < 0 or index >= len(scene.pd_colliders):
+                self.report({'WARNING'}, "No collider selected")
+                return {"CANCELLED"}
+
+            scene.pd_colliders.remove(index)
+            scene.pd_colliders_index = min(index, max(0, len(scene.pd_colliders) - 1))
+            return {"FINISHED"}
+
+        except Exception as e:
+            logger.error("Failed to remove collider entry", e)
+            self.report({'ERROR'}, f"Could not remove collider: {str(e)}")
+            return {"CANCELLED"}
+
+
+class PD_OT_ColliderClear(bpy.types.Operator):
+    """Empty the collider list"""
+    bl_idname = "pd.collider_clear"
+    bl_label = "Clear Collider List"
+    bl_description = "Remove every entry from the collider list"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene and len(context.scene.pd_colliders) > 0
+
+    def execute(self, context):
+        try:
+            scene = context.scene
+            removed = len(scene.pd_colliders)
+            scene.pd_colliders.clear()
+            scene.pd_colliders_index = 0
+            self.report({'INFO'}, f"Cleared {removed} collider entr{'y' if removed == 1 else 'ies'}")
+            return {"FINISHED"}
+
+        except Exception as e:
+            logger.error("Failed to clear collider list", e)
+            self.report({'ERROR'}, f"Could not clear collider list: {str(e)}")
+            return {"CANCELLED"}
+
+
+class PD_OT_ColliderSelect(bpy.types.Operator):
+    """Select the objects the collider list resolves to"""
+    bl_idname = "pd.collider_select"
+    bl_label = "Select Colliders"
+    bl_description = "Select every object the collider list resolves to, to check what it covers"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene and len(context.scene.pd_colliders) > 0
+
+    def execute(self, context):
+        try:
+            objects = utils.resolve_collider_objects(context.scene)
+            if not objects:
+                self.report({'WARNING'}, "Collider list resolves to nothing")
+                return {"CANCELLED"}
+
+            utils.safe_deselect_all()
+
+            selected = 0
+            unselectable = 0
+            for obj in objects:
+                if utils.safe_select_object(obj):
+                    selected += 1
+                else:
+                    # Hidden or in an excluded collection. Still becomes a collider
+                    # on Drop, it just cannot be selected here.
+                    unselectable += 1
+
+            if unselectable:
+                self.report({'INFO'}, f"Selected {selected}, {unselectable} hidden (still used as colliders)")
+            else:
+                self.report({'INFO'}, f"Selected {selected} collider object(s)")
+
+            return {"FINISHED"}
+
+        except Exception as e:
+            logger.error("Failed to select collider objects", e)
+            self.report({'ERROR'}, f"Could not select colliders: {str(e)}")
             return {"CANCELLED"}
 
 
@@ -831,6 +1055,11 @@ operators = [
     PD_OT_Apply,
     PD_OT_Reset,
     PD_OT_ExitPhysicsMode,
+    PD_OT_ColliderAddSelected,
+    PD_OT_ColliderAddCollection,
+    PD_OT_ColliderRemove,
+    PD_OT_ColliderClear,
+    PD_OT_ColliderSelect,
     PD_OT_SimpleForce,
     PD_OT_SimpleForceRemove,
     PD_OT_ForceMode,

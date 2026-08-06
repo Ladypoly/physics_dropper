@@ -2,7 +2,7 @@ schema_version = "1.0.0"
 
 # Extension identifier - keep consistent with your addon name
 id = "physics_dropper"
-version = "1.3.2"
+version = "1.4.0"
 name = "Physics Dropper"
 tagline = "Easy rigidbody and cloth physics setup with enhanced stability"
 maintainer = "Elin <noreply@example.com>"

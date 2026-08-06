@@ -497,6 +497,244 @@ def validate_scene_state() -> bool:
         return False
 
 
+def make_duplicate_visible(obj: Any) -> bool:
+    """Force a freshly created duplicate to be visible and selectable.
+
+    ``Object.copy()`` inherits ``hide_viewport`` / ``hide_select`` / ``hide_render``
+    from the source. A hidden duplicate cannot be selected, so ``bpy.ops.object.join()``
+    silently leaves it out of the merged collider. This only ever touches the
+    throwaway duplicate, never the user's original object.
+    """
+    try:
+        obj.hide_viewport = False
+        obj.hide_select = False
+        obj.hide_render = False
+        try:
+            obj.hide_set(False)
+        except (RuntimeError, ReferenceError):
+            # Not in the current view layer, object-level flags are enough
+            pass
+        return True
+
+    except Exception as e:
+        logger.warning("Failed to make duplicate visible", e)
+        return False
+
+
+def collider_sources_with_transforms(obj: Any) -> List[tuple]:
+    """Expand a collider source into ``(mesh_object, world_matrix)`` pairs.
+
+    A plain mesh maps to itself. A collection instance maps to every mesh inside
+    the instanced collection, with the empty's transform and the collection's
+    instance offset composed on top, so the duplicate lands where the instance is
+    drawn rather than at the collection's authored location.
+    """
+    try:
+        if not is_object_valid(obj):
+            return []
+
+        if safe_object_access(obj, "type") == "MESH":
+            return [(obj, obj.matrix_world.copy())]
+
+        if is_collection_instance(obj):
+            instance_collection = safe_object_access(obj, "instance_collection")
+            if not instance_collection:
+                return []
+
+            from mathutils import Matrix
+            offset = Matrix.Translation(-instance_collection.instance_offset)
+            base = obj.matrix_world @ offset
+
+            pairs = []
+            for member in instance_collection.all_objects:
+                if is_object_valid(member) and safe_object_access(member, "type") == "MESH":
+                    pairs.append((member, base @ member.matrix_world))
+            return pairs
+
+        return []
+
+    except Exception as e:
+        logger.warning("Failed to expand collider source object", e)
+        return []
+
+
+def is_object_in_scene(obj: Any, scene: Any) -> bool:
+    """Whether an object is still linked into the scene.
+
+    Deleting an object only unlinks it: the datablock stays alive as long as the
+    collider list points at it, so a pointer property is not enough to tell a live
+    entry from a deleted one.
+    """
+    try:
+        return scene.objects.get(obj.name) is obj
+    except Exception:
+        return False
+
+
+def is_collection_in_scene(coll: Any, scene: Any) -> bool:
+    """Whether a collection is still part of the scene's hierarchy."""
+    try:
+        if scene.collection is coll:
+            return True
+        return any(child is coll for child in scene.collection.children_recursive)
+    except Exception:
+        return False
+
+
+def _collect_collider_meshes(obj: Any, scene: Any, out: List[Any]) -> None:
+    """Append an entry target if it can contribute collision geometry."""
+    if not is_object_valid(obj) or not is_object_in_scene(obj, scene):
+        return
+
+    obj_type = safe_object_access(obj, "type")
+    if obj_type == "MESH" or is_collection_instance(obj):
+        out.append(obj)
+
+
+def resolve_collider_objects(scene: Any = None, exclude: Optional[List[Any]] = None) -> List[Any]:
+    """Resolve the collider list into the objects a collider should be built from.
+
+    Object rows contribute the object itself, collection rows contribute everything
+    inside them (``all_objects`` covers nested child collections). Deleted targets
+    are skipped, duplicates are collapsed, and anything in ``exclude`` is dropped so
+    an object can never be both a falling object and a collider.
+    """
+    try:
+        if scene is None:
+            scene = safe_context_access("scene")
+        if not scene:
+            return []
+
+        entries = getattr(scene, 'pd_colliders', None)
+        if not entries:
+            return []
+
+        excluded_ids = {id(obj) for obj in (exclude or [])}
+        resolved: List[Any] = []
+        seen = set()
+
+        for entry in entries:
+            candidates: List[Any] = []
+
+            entry_obj = getattr(entry, 'obj', None)
+            if entry_obj:
+                _collect_collider_meshes(entry_obj, scene, candidates)
+
+            entry_coll = getattr(entry, 'coll', None)
+            if entry_coll and is_collection_in_scene(entry_coll, scene):
+                try:
+                    for member in entry_coll.all_objects:
+                        _collect_collider_meshes(member, scene, candidates)
+                except Exception as e:
+                    logger.warning("Failed to read collider collection contents", e)
+
+            for obj in candidates:
+                key = id(obj)
+                if key in seen or key in excluded_ids:
+                    continue
+                seen.add(key)
+                resolved.append(obj)
+
+        return resolved
+
+    except Exception as e:
+        logger.error("Error resolving collider list", e)
+        return []
+
+
+def is_collider_entry_stale(entry: Any, scene: Any) -> bool:
+    """Whether a collider row points at nothing usable any more."""
+    entry_obj = getattr(entry, 'obj', None)
+    if entry_obj:
+        return not is_object_in_scene(entry_obj, scene)
+
+    entry_coll = getattr(entry, 'coll', None)
+    if entry_coll:
+        return not is_collection_in_scene(entry_coll, scene)
+
+    # Both slots empty: the datablock was freed outright
+    return True
+
+
+def purge_collider_entries(scene: Any = None) -> int:
+    """Drop collider rows whose target was deleted. Returns the number removed."""
+    try:
+        if scene is None:
+            scene = safe_context_access("scene")
+        if not scene:
+            return 0
+
+        entries = getattr(scene, 'pd_colliders', None)
+        if entries is None:
+            return 0
+
+        stale = [i for i, entry in enumerate(entries)
+                 if is_collider_entry_stale(entry, scene)]
+
+        for index in reversed(stale):
+            entries.remove(index)
+
+        if stale:
+            index_max = max(0, len(entries) - 1)
+            if getattr(scene, 'pd_colliders_index', 0) > index_max:
+                scene.pd_colliders_index = index_max
+            # logger.debug(f"Purged {len(stale)} stale collider entries")
+
+        return len(stale)
+
+    except Exception as e:
+        logger.warning("Failed to purge collider entries", e)
+        return 0
+
+
+def count_passive_rigidbodies() -> int:
+    """Count passive rigid bodies that will actually take part in the simulation.
+
+    Only objects inside the rigid body world collection are simulated, so that is
+    the collection that gets counted.
+    """
+    try:
+        collection = safe_context_access("scene.rigidbody_world.collection")
+        if not collection:
+            return 0
+
+        count = 0
+        for obj in collection.objects:
+            if not is_object_valid(obj):
+                continue
+            rigid_body = safe_object_access(obj, "rigid_body")
+            if rigid_body and safe_object_access(rigid_body, "type") == 'PASSIVE':
+                count += 1
+
+        return count
+
+    except Exception as e:
+        logger.warning("Failed to count passive rigid bodies", e)
+        return 0
+
+
+def count_collision_objects() -> int:
+    """Count objects in the scene carrying a Collision modifier (cloth colliders)."""
+    try:
+        objects = safe_context_access("scene.objects")
+        if not objects:
+            return 0
+
+        count = 0
+        for obj in objects:
+            if not is_object_valid(obj):
+                continue
+            modifiers = safe_object_access(obj, "modifiers")
+            if modifiers and any(mod.type == 'COLLISION' for mod in modifiers):
+                count += 1
+
+        return count
+
+    except Exception as e:
+        logger.warning("Failed to count collision objects", e)
+        return 0
+
+
 def cleanup_invalid_references() -> None:
     """Clean up invalid object references from state."""
     try:
@@ -533,6 +771,10 @@ def cleanup_invalid_references() -> None:
                 if len(valid_cloth_active) != len(cloth_active):
                     state.set_cloth("active", valid_cloth_active)
                     # logger.debug(f"Cleaned {len(cloth_active) - len(valid_cloth_active)} invalid cloth active object references")
+
+            # Drop collider rows whose target was deleted (draw() cannot write data,
+            # so the UIList shows them as errors until this runs)
+            purge_collider_entries()
 
     except Exception as e:
         logger.error("Error during cleanup of invalid references", e)

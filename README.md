@@ -2,7 +2,7 @@
 
 > Easy rigidbody and cloth physics simulation setup with enhanced stability
 
-[![Version](https://img.shields.io/badge/version-1.3.0-blue.svg)](https://github.com/yourusername/physics_dropper)
+[![Version](https://img.shields.io/badge/version-1.4.0-blue.svg)](https://github.com/yourusername/physics_dropper)
 [![Blender](https://img.shields.io/badge/Blender-4.2--5.0-orange.svg)](https://www.blender.org/)
 [![License](https://img.shields.io/badge/license-GPL--3.0-green.svg)](LICENSE)
 
@@ -109,6 +109,46 @@ Physics Dropper is a comprehensive Blender extension that streamlines physics si
 3. Expand **Passive Settings** panel
 4. Adjust collision shape and friction
 5. Press **Drop** (V key)
+
+#### Choosing Your Colliders
+By default, Physics Dropper merges every unselected mesh in the scene into a
+temporary collision object. In a complex scene that means hiding anything you
+want left out — and toggling a collection off and on again unhides everything
+inside it.
+
+The **Colliders** selector at the top of **Passive Settings** (rigidbody) or
+**World Collision Settings** (cloth) gives you three modes:
+
+| Mode | What Drop uses as collision geometry |
+|------|--------------------------------------|
+| **Auto** | Every unselected, visible mesh in the scene (the original behaviour) |
+| **List** | Only the objects and collections you put in the collider list |
+| **None** | Nothing generated — your own passive rigid bodies and collision objects |
+
+The active mode is shown above the Drop button, so you always know what is about
+to happen without opening a sub-panel.
+
+**Collider list (List mode)**
+- **+** adds the selected objects
+- **Collection icon** adds the active collection — its contents are resolved when
+  you press Drop, so objects added to it later are picked up automatically
+- **−** removes the highlighted entry, **trash** clears the list
+- **Cursor** selects everything the list resolves to, so you can check its coverage
+
+Hidden objects can be collider list members. They are used as collision geometry
+without ever being unhidden or selected — this works for objects hidden with H,
+objects hidden with the monitor icon, and objects in excluded collections. Your
+visibility state is never modified.
+
+Notes for **None** mode:
+- Passive rigid bodies only simulate if they are inside the **RigidBodyWorld**
+  collection. Adding them through the Physics tab puts them there automatically.
+- Cloth colliders need a **Collision** modifier.
+- If nothing collidable is found, the Drop still runs and reports a warning.
+- **Earthquake** shakes the generated collider, so it is unavailable in this mode.
+
+An empty list in **List** mode never falls back to sweeping the scene — Drop
+reports a warning and generates no collider.
 
 #### High-Poly Objects
 For complex geometry with many polygons:
@@ -263,7 +303,19 @@ Copyright © 2024 Elin Höhler
 
 ## Changelog
 
-### Version 1.3.0 (Latest)
+### Version 1.4.0 (Latest)
+- Added a **Colliders** selector (Auto / List / None) to Passive Settings and
+  World Collision Settings
+- **List** mode builds the collider from a list of objects and collections you pick,
+  with Add Selected / Add Collection / Remove / Clear / Select buttons
+- Hidden objects, and objects in excluded collections, can be used as colliders
+  without ever being unhidden — visibility state is never touched
+- **None** mode simulates against your own passive rigid bodies and collision objects
+- Collider mode is shown above the Drop button
+- Drop reports a warning when no collider will be generated and the scene has
+  nothing to collide with
+
+### Version 1.3.0
 - Migrated to Blender 4.5+ extension format
 - Maintained backward compatibility with older versions
 - Enhanced force mode with Ctrl+Click raycast surface snapping

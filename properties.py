@@ -202,10 +202,41 @@ def update_cloth_presets(self, context):
         logger.error("Failed to update cloth presets", e)
 
 
+class PD_ColliderEntry(bpy.types.PropertyGroup):
+    """One row of the collider list: either an object or a whole collection.
+
+    Blender has no polymorphic pointer property, so a row carries both slots and
+    is interpreted by whichever one is filled. Pointers null themselves out when
+    the target is deleted and survive renames and file reloads.
+    """
+    obj: bpy.props.PointerProperty(
+        name='Object',
+        description='Object used as a collider',
+        type=bpy.types.Object
+    )
+    coll: bpy.props.PointerProperty(
+        name='Collection',
+        description='Every object in this collection is used as a collider',
+        type=bpy.types.Collection
+    )
+
+
 def register_properties() -> bool:
     """Register all properties for the addon with improved error handling."""
     try:
         # logger.info("Registering Physics Dropper properties")
+
+        # Collider list entry type must exist before the CollectionProperty using it.
+        # Re-registration is harmless (Blender raises when the class is already
+        # registered), so it must not abort the rest of the properties.
+        try:
+            bpy.utils.register_class(PD_ColliderEntry)
+        except ValueError:
+            # logger.debug("Collider entry type was already registered")
+            pass
+        except Exception as e:
+            logger.error("Failed to register collider entry type", e)
+            return False
 
         # Rigid body properties with proper validation
         bpy.types.Scene.a_shape = bpy.props.EnumProperty(
@@ -270,6 +301,26 @@ def register_properties() -> bool:
         )
 
         # Passive object properties (collision objects)
+        bpy.types.Scene.p_collider_source = bpy.props.EnumProperty(
+            name='Colliders',
+            description='Where the collision geometry for the simulation comes from',
+            items=constants.COLLIDER_SOURCES,
+            default='AUTO'
+        )
+
+        bpy.types.Scene.pd_colliders = bpy.props.CollectionProperty(
+            name='Collider List',
+            description='Objects and collections used as colliders in List mode',
+            type=PD_ColliderEntry
+        )
+
+        bpy.types.Scene.pd_colliders_index = bpy.props.IntProperty(
+            name='Active Collider',
+            description='Selected row of the collider list',
+            default=0,
+            min=0
+        )
+
         bpy.types.Scene.p_shape = bpy.props.EnumProperty(
             name='Passive Shape',
             description='Collision shape of the passive object',
@@ -806,6 +857,7 @@ def unregister_properties() -> bool:
             'a_shape', 'a_friction', 'a_bounciness', 'a_margin',
             'a_tra_damp', 'a_rot_damp', 'a_mass',
             # Passive rigidbody properties
+            'p_collider_source', 'pd_colliders', 'pd_colliders_index',
             'p_shape', 'p_friction', 'p_bounciness', 'p_margin',
             # World settings
             'w_startframe', 'w_endframe', 'w_split_impulse',
@@ -843,6 +895,12 @@ def unregister_properties() -> bool:
                     # logger.debug(f"Unregistered property: {prop_name}")
             except Exception as e:
                 logger.warning(f"Failed to unregister property {prop_name}", e)
+
+        # The collider entry type goes last, after the properties referencing it
+        try:
+            bpy.utils.unregister_class(PD_ColliderEntry)
+        except Exception as e:
+            logger.warning("Failed to unregister collider entry type", e)
 
         # logger.info(f"Unregistered {removed_count}/{len(properties_to_remove)} properties")
         return True

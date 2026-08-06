@@ -11,17 +11,29 @@ from .logger import logger, SafeOperation, log_errors, log_performance, safe_obj
 
 
 @log_performance("duplicate_collision_objects")
-def duplicate(name: str, display_as: str) -> bool:
-    """Create a duplicate of selected objects for collision with improved safety."""
+def duplicate(name: str, display_as: str, source_objects: Optional[List[Any]] = None) -> bool:
+    """Create a duplicate of the source objects for collision with improved safety.
+
+    Args:
+        name: Name for the merged collision object
+        display_as: Viewport display type for the collision object
+        source_objects: Explicit objects to build from. Defaults to the current
+            selection. Passing them explicitly means the originals are never
+            selected, so hidden objects and objects in excluded collections work.
+    """
     try:
         with SafeOperation("duplicate_collision_objects") as op:
             # Reset the join list safely
             utils.state.set_rigidbody("to_join", [])
 
-            # Get selected objects safely
-            selected_objects = safe_context_access("selected_objects", [])
+            # Get source objects safely
+            if source_objects is None:
+                selected_objects = safe_context_access("selected_objects", [])
+            else:
+                selected_objects = source_objects
+
             if not selected_objects:
-                logger.warning("No objects selected for duplication")
+                logger.warning("No objects available for duplication")
                 return False
 
             # Validate we can access scene
@@ -40,17 +52,24 @@ def duplicate(name: str, display_as: str) -> bool:
                     continue
 
                 try:
-                    # Create duplicate
-                    new_obj = obj.copy()
-                    if hasattr(obj, 'data') and obj.data:
-                        new_obj.data = obj.data.copy()
+                    # Meshes map to themselves, collection instances to their contents
+                    for source, world_matrix in utils.collider_sources_with_transforms(obj):
+                        new_obj = source.copy()
+                        if hasattr(source, 'data') and source.data:
+                            new_obj.data = source.data.copy()
 
-                    # Link to scene
-                    scene.collection.objects.link(new_obj)
-                    duplicated_objects.append(new_obj)
-                    view_layer.objects.active = new_obj
+                        # Link to scene
+                        scene.collection.objects.link(new_obj)
 
-                    # logger.debug(f"Duplicated object: {obj.name} -> {new_obj.name}")
+                        # A copy inherits the source's hide flags, and hidden objects
+                        # cannot be selected, so join() would silently drop them
+                        utils.make_duplicate_visible(new_obj)
+                        new_obj.matrix_world = world_matrix
+
+                        duplicated_objects.append(new_obj)
+                        view_layer.objects.active = new_obj
+
+                        # logger.debug(f"Duplicated object: {source.name} -> {new_obj.name}")
 
                 except Exception as e:
                     logger.warning(f"Failed to duplicate object {safe_object_access(obj, 'name', 'Unknown')}", e)
@@ -800,39 +819,62 @@ def drop_rigid() -> bool:
             utils.state.set_rigidbody("active", active_objects)
             # logger.info(f"Selected {len(active_objects)} objects for rigidbody physics")
 
-            # Invert selection to find collision objects
-            try:
-                bpy.ops.object.select_all(action='INVERT')
-            except Exception as e:
-                logger.warning("Failed to invert selection", e)
+            collider_source = getattr(scene, 'p_collider_source', 'AUTO') if scene else 'AUTO'
+            collider_objects = None
 
-            # Deselect non-mesh objects and non-instances from the inverted selection
-            current_selection = safe_context_access("selected_objects", [])
-            for obj in current_selection:
-                if utils.is_object_valid(obj):
-                    obj_type = safe_object_access(obj, "type")
-                    # Keep only mesh objects and collection instances
-                    if obj_type != "MESH" and not utils.is_collection_instance(obj):
-                        try:
-                            obj.select_set(False)
-                        except Exception as e:
-                            logger.warning(f"Failed to deselect non-mesh object", e)
+            if collider_source == 'LIST':
+                utils.purge_collider_entries(scene)
+                collider_objects = utils.resolve_collider_objects(scene, exclude=active_objects)
+                if not collider_objects:
+                    # Never fall back to sweeping the scene, that is the behaviour
+                    # the user explicitly opted out of
+                    logger.warning("Collider list is empty, no collision object will be created")
+                    collider_source = 'NONE'
 
-            # Create passive collision object
-            if not duplicate(constants.COLLIDER_OBJECT_NAME, 'WIRE'):
-                logger.error("Failed to create collision object")
-                return False
+            if collider_source == 'AUTO':
+                # Invert selection to find collision objects
+                try:
+                    bpy.ops.object.select_all(action='INVERT')
+                except Exception as e:
+                    logger.warning("Failed to invert selection", e)
 
-            passive_obj = safe_context_access("active_object")
-            if not passive_obj:
-                logger.error("No passive object created")
-                return False
+                # Deselect non-mesh objects and non-instances from the inverted selection
+                current_selection = safe_context_access("selected_objects", [])
+                for obj in current_selection:
+                    if utils.is_object_valid(obj):
+                        obj_type = safe_object_access(obj, "type")
+                        # Keep only mesh objects and collection instances
+                        if obj_type != "MESH" and not utils.is_collection_instance(obj):
+                            try:
+                                obj.select_set(False)
+                            except Exception as e:
+                                logger.warning(f"Failed to deselect non-mesh object", e)
 
-            utils.state.set_rigidbody("passive", passive_obj)
+            if collider_source in {'AUTO', 'LIST'}:
+                # Create passive collision object. In LIST mode the sources are passed
+                # explicitly, so hidden objects are never selected or unhidden.
+                if not duplicate(constants.COLLIDER_OBJECT_NAME, 'WIRE', collider_objects):
+                    logger.error("Failed to create collision object")
+                    return False
 
-            if not set_rigid_passive():
-                logger.error("Failed to configure passive rigidbody")
-                return False
+                passive_obj = safe_context_access("active_object")
+                if not passive_obj:
+                    logger.error("No passive object created")
+                    return False
+
+                utils.state.set_rigidbody("passive", passive_obj)
+
+                if not set_rigid_passive():
+                    logger.error("Failed to configure passive rigidbody")
+                    return False
+            else:
+                # No collider generated: simulate against the passive rigid bodies the
+                # user already set up. World settings are normally applied by
+                # set_rigid_passive(), so they have to be applied here instead.
+                utils.state.set_rigidbody("passive", None)
+                if not set_world_settings():
+                    logger.error("Failed to set world settings")
+                    return False
 
             # Handle optimization if enabled
             use_optimization = scene and getattr(scene, 'optimizehighpoly', False)

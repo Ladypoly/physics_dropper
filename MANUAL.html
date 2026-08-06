@@ -61,6 +61,7 @@
 <h3>Passive Settings <span>(static colliders — floors, walls)</span></h3>
 <ul>
   <li>Shape, Friction, Bounciness, Margin, proxy option.</li>
+  <li>Top of the panel picks where colliders come from — see <a href="#own-colliders">Choosing Your Colliders</a>.</li>
 </ul>
 
 <h3>World Settings <span>(global sim)</span></h3>
@@ -83,7 +84,44 @@
   <li><strong>Pressure</strong> (toggle) — inflatables (balloons, cushions).</li>
   <li><strong>Self Collision</strong> (toggle) — Friction, Distance, Impulse Clamping.</li>
   <li><strong>Advanced Cloth Settings</strong> — Quality Steps, Collision Quality/Distance/Clamping, Mass, Air Viscosity.</li>
-  <li><strong>World Collision Settings</strong> — Simulation Length, Damping, Outer/Inner Thickness, Friction, Collider Fatten, proxy option.</li>
+  <li><strong>World Collision Settings</strong> — Simulation Length, Damping, Outer/Inner Thickness, Friction, Collider Fatten, proxy option. Top of the panel picks where colliders come from — see below.</li>
+</ul>
+
+<hr>
+
+<h2 id="own-colliders">Choosing Your Colliders</h2>
+
+<p>By default, Drop merges every <em>unselected</em> mesh in the scene into a temporary collider object. To leave something out you have to hide it — and toggling a collection off and on again unhides everything inside it.</p>
+
+<p>The <strong>Colliders</strong> row at the top of <strong>Passive Settings</strong> (rigidbody) or <strong>World Collision Settings</strong> (cloth):</p>
+
+<ul>
+  <li><strong>Auto</strong> — every unselected, visible mesh in the scene (original behaviour).</li>
+  <li><strong>List</strong> — only the objects and collections in the collider list.</li>
+  <li><strong>None</strong> — nothing generated; your own passive rigid bodies and collision objects are used.</li>
+</ul>
+
+<p>The current mode is shown above the Drop button.</p>
+
+<h3>Collider List <span>(List mode)</span></h3>
+<ul>
+  <li><strong>+</strong> — add the selected objects.</li>
+  <li><strong>Collection</strong> — add the active collection; contents are resolved on Drop, so objects added to it later are picked up too.</li>
+  <li><strong>−</strong> — remove the highlighted entry. <strong>Trash</strong> — clear the list.</li>
+  <li><strong>Cursor</strong> — select everything the list resolves to, to check its coverage.</li>
+</ul>
+
+<p>Hidden objects work as list members. They become collision geometry without being unhidden or selected — objects hidden with H, hidden via the monitor icon, and objects inside excluded collections all work. Your visibility setup is never modified.</p>
+
+<p>An empty list produces no collider and a warning. It never silently falls back to Auto.</p>
+
+<h3>None Mode</h3>
+<ul>
+  <li>Rigidbody: passive rigid bodies must sit in the <strong>RigidBodyWorld</strong> collection — adding them via the Physics tab does this for you.</li>
+  <li>Cloth: colliders need a <strong>Collision</strong> modifier.</li>
+  <li>Nothing collidable in the scene → Drop still runs and reports a warning.</li>
+  <li>Earthquake shakes the generated collider, so it is unavailable in this mode.</li>
+  <li>Collider-specific settings grey out.</li>
 </ul>
 
 <hr>

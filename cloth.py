@@ -143,12 +143,15 @@ def set_cloth_parameter(
 
 @log_errors
 @log_performance("duplicate_cloth_objects")
-def duplicate_cloth(name: str, display_as: str) -> bool:
-    """Create a duplicate of selected objects for cloth collisions.
+def duplicate_cloth(name: str, display_as: str, source_objects: Optional[List[Any]] = None) -> bool:
+    """Create a duplicate of the source objects for cloth collisions.
 
     Args:
         name: Name for the duplicated collision object
         display_as: Display type for the collision object
+        source_objects: Explicit objects to build from. Defaults to the current
+            selection. Passing them explicitly means the originals are never
+            selected, so hidden objects and objects in excluded collections work.
 
     Returns:
         bool: True if duplication was successful, False otherwise
@@ -173,10 +176,14 @@ def duplicate_cloth(name: str, display_as: str) -> bool:
                 log.error("Cannot access scene or view layer for cloth duplication")
                 return False
 
-            # Get selected objects
-            selected_objects = list(context.selected_objects)
+            # Get source objects
+            if source_objects is None:
+                selected_objects = list(context.selected_objects)
+            else:
+                selected_objects = list(source_objects)
+
             if not selected_objects:
-                log.warning("No objects selected for cloth duplication")
+                log.warning("No objects available for cloth duplication")
                 return False
 
             log.debug(f"Duplicating {len(selected_objects)} objects for cloth collision")
@@ -192,15 +199,23 @@ def duplicate_cloth(name: str, display_as: str) -> bool:
                     continue
 
                 try:
-                    new_obj = obj.copy()
-                    if obj.data:
-                        new_obj.data = obj.data.copy()
+                    # Meshes map to themselves, collection instances to their contents
+                    for source, world_matrix in utils.collider_sources_with_transforms(obj):
+                        new_obj = source.copy()
+                        if source.data:
+                            new_obj.data = source.data.copy()
 
-                    scene.collection.objects.link(new_obj)
-                    tojoin_list.append(new_obj)
-                    view_layer.objects.active = new_obj
+                        scene.collection.objects.link(new_obj)
 
-                    log.debug(f"Duplicated object: {obj.name} -> {new_obj.name}")
+                        # A copy inherits the source's hide flags, and hidden objects
+                        # cannot be selected, so join() would silently drop them
+                        utils.make_duplicate_visible(new_obj)
+                        new_obj.matrix_world = world_matrix
+
+                        tojoin_list.append(new_obj)
+                        view_layer.objects.active = new_obj
+
+                        log.debug(f"Duplicated object: {source.name} -> {new_obj.name}")
 
                 except Exception as e:
                     log.warning(f"Failed to duplicate object {obj.name}: {e}")
@@ -696,7 +711,7 @@ def apply_cloth() -> bool:
                 except Exception as e:
                     log.warning(f"Failed to delete passive object: {e}")
             else:
-                log.warning("No valid passive object to delete")
+                log.debug("No passive object to delete")
 
             # Final selection of active objects
             try:
@@ -787,47 +802,67 @@ def drop_cloth() -> bool:
             utils.state.set_cloth("active", active_objects)
             log.info(f"Found {len(active_objects)} active cloth objects")
 
-            # Invert selection to find collision objects
-            try:
-                bpy.ops.object.select_all(action='INVERT')
-            except RuntimeError as e:
-                log.error(f"Failed to invert selection: {e}")
-                return False
+            collider_source = safe_object_access(scene, 'p_collider_source', 'AUTO')
+            collider_objects = None
 
-            # Filter out non-mesh objects and non-instances from inverted selection
-            collision_objects = []
-            for obj in context.selected_objects:
-                if utils.is_object_valid(obj):
-                    # Keep mesh objects and collection instances
-                    if obj.type == "MESH" or utils.is_collection_instance(obj):
-                        collision_objects.append(obj)
-                    else:
-                        try:
-                            obj.select_set(False)
-                        except ReferenceError:
-                            continue
+            if collider_source == 'LIST':
+                utils.purge_collider_entries(scene)
+                collider_objects = utils.resolve_collider_objects(scene, exclude=active_objects)
+                if not collider_objects:
+                    # Never fall back to sweeping the scene, that is the behaviour
+                    # the user explicitly opted out of
+                    log.warning("Collider list is empty, no collision object will be created")
+                    collider_source = 'NONE'
 
-            log.info(f"Found {len(collision_objects)} potential collision objects")
+            if collider_source == 'AUTO':
+                # Invert selection to find collision objects
+                try:
+                    bpy.ops.object.select_all(action='INVERT')
+                except RuntimeError as e:
+                    log.error(f"Failed to invert selection: {e}")
+                    return False
 
-            # Create passive collision object
-            if not duplicate_cloth(constants.COLLIDER_OBJECT_NAME, 'WIRE'):
-                log.error("Failed to create collision object")
-                return False
+                # Filter out non-mesh objects and non-instances from inverted selection
+                collision_objects = []
+                for obj in context.selected_objects:
+                    if utils.is_object_valid(obj):
+                        # Keep mesh objects and collection instances
+                        if obj.type == "MESH" or utils.is_collection_instance(obj):
+                            collision_objects.append(obj)
+                        else:
+                            try:
+                                obj.select_set(False)
+                            except ReferenceError:
+                                continue
 
-            # Get the created passive object
-            passive_obj = safe_context_access("active_object")
-            if not passive_obj:
-                log.error("No passive object created")
-                return False
+                log.info(f"Found {len(collision_objects)} potential collision objects")
 
-            # Update state with passive object
-            utils.state.set_cloth("passive", passive_obj)
-            log.debug(f"Created passive collision object: {passive_obj.name}")
+            if collider_source in {'AUTO', 'LIST'}:
+                # Create passive collision object. In LIST mode the sources are passed
+                # explicitly, so hidden objects are never selected or unhidden.
+                if not duplicate_cloth(constants.COLLIDER_OBJECT_NAME, 'WIRE', collider_objects):
+                    log.error("Failed to create collision object")
+                    return False
 
-            # Set up passive and active objects
-            if not set_cloth_passive():
-                log.error("Failed to set up passive cloth object")
-                return False
+                # Get the created passive object
+                passive_obj = safe_context_access("active_object")
+                if not passive_obj:
+                    log.error("No passive object created")
+                    return False
+
+                # Update state with passive object
+                utils.state.set_cloth("passive", passive_obj)
+                log.debug(f"Created passive collision object: {passive_obj.name}")
+
+                # Set up passive and active objects
+                if not set_cloth_passive():
+                    log.error("Failed to set up passive cloth object")
+                    return False
+            else:
+                # Collider creation is disabled: collide against the collision
+                # objects the user already set up in the scene
+                utils.state.set_cloth("passive", None)
+                log.info("Collider creation disabled, using existing scene collision objects")
 
             if not set_cloth_active():
                 log.error("Failed to set up active cloth objects")

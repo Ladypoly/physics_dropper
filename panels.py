@@ -170,6 +170,86 @@ class PD_AddonPreferences(bpy.types.AddonPreferences):
                 pass
 
 ###############################################################################
+# Collider List
+###############################################################################
+
+class PD_UL_ColliderList(bpy.types.UIList):
+    """List of objects and collections used as colliders."""
+
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        try:
+            # Deleted targets linger as long as this list points at them, so scene
+            # membership is what decides whether a row is still live
+            if utils.is_collider_entry_stale(item, context.scene):
+                layout.label(text=item.obj.name if item.obj else
+                             (item.coll.name if item.coll else "(deleted)"),
+                             icon='ERROR')
+
+            elif item.obj:
+                obj_icon = 'OUTLINER_OB_EMPTY' if utils.is_collection_instance(item.obj) else 'OUTLINER_OB_MESH'
+                row = layout.row(align=True)
+                row.label(text=item.obj.name, icon=obj_icon)
+                if item.obj.hide_viewport or not item.obj.visible_get():
+                    # Hidden objects still become colliders, so say so rather than
+                    # letting the row look broken
+                    row.label(text="", icon='HIDE_ON')
+
+            elif item.coll:
+                mesh_count = sum(1 for obj in item.coll.all_objects if obj.type == "MESH")
+                row = layout.row(align=True)
+                row.label(text=item.coll.name, icon='OUTLINER_COLLECTION')
+                row.label(text=f"{mesh_count}")
+
+            else:
+                # Target was deleted. cleanup_invalid_references() purges these, but
+                # draw() is not allowed to write data.
+                layout.label(text="(deleted)", icon='ERROR')
+
+        except Exception as e:
+            log.warning(f"Failed to draw collider list item: {e}")
+            layout.label(text="Error", icon='ERROR')
+
+
+def draw_collider_controls(layout, scene) -> None:
+    """Draw the collider source selector and, in List mode, the collider list."""
+    try:
+        col = layout.column(align=True)
+        col.label(text="Colliders:")
+        col.prop(scene, 'p_collider_source', expand=True)
+
+        source = safe_object_access(scene, 'p_collider_source', 'AUTO')
+
+        if source == 'LIST':
+            row = layout.row()
+            row.template_list("PD_UL_ColliderList", "", scene, "pd_colliders",
+                              scene, "pd_colliders_index", rows=3)
+
+            side = row.column(align=True)
+            side.operator("pd.collider_add_selected", text="", icon='ADD')
+            side.operator("pd.collider_add_collection", text="", icon='OUTLINER_COLLECTION')
+            side.operator("pd.collider_remove", text="", icon='REMOVE')
+            side.separator()
+            side.operator("pd.collider_select", text="", icon='RESTRICT_SELECT_OFF')
+            side.operator("pd.collider_clear", text="", icon='TRASH')
+
+            count = len(scene.pd_colliders)
+            if count == 0:
+                layout.label(text="List is empty - no collider will be built", icon='ERROR')
+            else:
+                resolved = len(utils.resolve_collider_objects(scene))
+                layout.label(text=f"{count} entr{'y' if count == 1 else 'ies'} -> {resolved} object(s)")
+
+        elif source == 'NONE':
+            if safe_object_access(scene, 'is_rigid', True):
+                layout.label(text="Using your own passive rigid bodies", icon='INFO')
+            else:
+                layout.label(text="Using your own collision objects", icon='INFO')
+
+    except Exception as e:
+        log.warning(f"Failed to draw collider controls: {e}")
+
+
+###############################################################################
 # Main Panel
 ###############################################################################
 
@@ -325,6 +405,10 @@ class PD_PT_PhysicsDropper(bpy.types.Panel):
     def _draw_drop_controls(self, layout, scene, is_rigid: bool, selected_objects):
         """Draw drop controls when simulation is not running."""
         try:
+            # Collider mode, so what Drop is about to do is visible without
+            # opening a sub-panel
+            self._draw_collider_status(layout, scene)
+
             # Drop button
             row = layout.row(align=True)
             row.enabled = bool(selected_objects)
@@ -347,9 +431,36 @@ class PD_PT_PhysicsDropper(bpy.types.Panel):
         except Exception as e:
             log.warning(f"Failed to draw drop controls: {e}")
 
+    def _draw_collider_status(self, layout, scene):
+        """Draw a one-line summary of where colliders will come from."""
+        try:
+            source = safe_object_access(scene, 'p_collider_source', 'AUTO')
+
+            if source == 'LIST':
+                resolved = len(utils.resolve_collider_objects(scene))
+                text = f"Colliders: List ({resolved})"
+                icon = 'PRESET' if resolved else 'ERROR'
+            elif source == 'NONE':
+                text = "Colliders: None"
+                icon = 'RADIOBUT_OFF'
+            else:
+                text = "Colliders: Auto"
+                icon = 'SCENE_DATA'
+
+            row = layout.row()
+            row.label(text=text, icon=icon)
+
+        except Exception as e:
+            log.warning(f"Failed to draw collider status: {e}")
+
     def _draw_earthquake_controls(self, col, scene):
         """Draw earthquake control properties."""
         try:
+            # Earthquake shakes the generated collider, so it needs one to exist
+            if safe_object_access(scene, "p_collider_source", 'AUTO') == 'NONE':
+                col.label(text="Earthquake needs a generated collider", icon='INFO')
+                return
+
             row = col.row(align=True)
             row.scale_y = 1.0
             row.prop(scene, "earthquake", text="Earthquake")
@@ -520,17 +631,24 @@ class PD_PT_PassiveSettings(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+
+        # Where collision geometry comes from
+        draw_collider_controls(layout, context.scene)
+        layout.separator()
+
         col = layout.column(align=True)
-        
+        # Collider-specific settings do nothing when no collider is generated
+        col.enabled = safe_object_access(context.scene, 'p_collider_source', 'AUTO') != 'NONE'
+
         # Optimization settings
         box = col.box()
         box.prop(context.scene, 'p_optimizehighpoly', text="Use Proxy for Highpoly Objects")
-        
+
         if context.scene.p_optimizehighpoly:
             row = box.row(align=True)
             row.prop(context.scene, 'p_voxelsize', text="Voxel Size")
             row.prop(context.scene, 'p_decimaterate', text="Decimate Rate")
-        
+
         # Physics settings
         col.prop(context.scene, 'p_shape', text="Shape")
         col.prop(context.scene, 'p_friction', text="Friction", slider=True)
@@ -731,19 +849,29 @@ class PD_PT_WorldCollisionSettings(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+
+        # Simulation length applies with or without a generated collider
+        layout.prop(context.scene, 'w_endframe', text="Simulation Length")
+        layout.separator()
+
+        # Where collision geometry comes from
+        draw_collider_controls(layout, context.scene)
+        layout.separator()
+
         col = layout.column(align=True)
-        
+        # Collider-specific settings do nothing when no collider is generated
+        col.enabled = safe_object_access(context.scene, 'p_collider_source', 'AUTO') != 'NONE'
+
         # Optimization settings
         box = col.box()
         box.prop(context.scene, 'p_optimizehighpoly', text="Use Proxy for Highpoly Objects")
-        
+
         if context.scene.p_optimizehighpoly:
             row = box.row(align=True)
             row.prop(context.scene, 'p_voxelsize', text="Voxel Size")
             row.prop(context.scene, 'p_decimaterate', text="Decimate Rate")
-        
+
         # Collision settings
-        col.prop(context.scene, 'w_endframe', text="Simulation Length")
         col.prop(context.scene, 'c_p_damping', text="Damping", slider=True)
         col.prop(context.scene, 'c_p_thick_outer', text="Outer Thickness", slider=True)
         col.prop(context.scene, 'c_p_thick_inner', text="Inner Thickness", slider=True)
@@ -758,6 +886,7 @@ class PD_PT_WorldCollisionSettings(bpy.types.Panel):
 # All panel classes to register
 panels = [
     PD_AddonPreferences,
+    PD_UL_ColliderList,
     PD_PT_PhysicsDropper,
     PD_PT_ActiveSettings,
     PD_PT_WorldSettings,
